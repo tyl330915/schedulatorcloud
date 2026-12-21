@@ -1,5 +1,5 @@
 {
-  "name": "schedulator2027",
+  "name": "schedulatorcloud",
   "version": "1.0.0",
   "private": true,
   "description": "Schedulator scheduling app with Cloudflare Pages Functions + D1",

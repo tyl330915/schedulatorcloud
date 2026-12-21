@@ -1,4 +1,4 @@
-# Agent Working Conventions — Schedulator2027
+# Agent Working Conventions — SchedulatorCloud
 
 Rules for any agent working in this repository. Follow them on every change.
 

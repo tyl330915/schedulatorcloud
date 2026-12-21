@@ -46,7 +46,7 @@ Roles are `viewer` (read) or `editor` (read + write). A person in Access but not
 
 ## 5. Deploy the Pages project
 
-Connect the GitHub repo `tyl330915/Schedulator2027` (branch `master`) to a Cloudflare Pages project in the dashboard:
+Connect the GitHub repo `tyl330915/schedulatorcloud` (branch `master`) to a Cloudflare Pages project named `schedulatorcloud` in the dashboard:
 
 - Build command: *(none)*
 - Build output directory: `/`
@@ -66,7 +66,7 @@ Before Access is enabled, every API request is rejected with `401` by design (fa
 In Zero Trust → Access → Applications:
 
 1. Add Google as an identity provider, plus One-time PIN for users without Google.
-2. Create a self-hosted application covering both the main `*.pages.dev` address and the wildcard preview URLs (`*.schedulator.pages.dev` or `*.yourproject.pages.dev`).
+2. Create a self-hosted application covering both the main `schedulatorcloud.pages.dev` address and the wildcard preview URLs (`*.schedulatorcloud.pages.dev`).
 3. Put the application's AUD tag into `ACCESS_AUD` above.
 4. Add each user's email to both the Access allow-list and the `users` / `user_departments` tables.
 
