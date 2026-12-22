@@ -94,6 +94,13 @@ async function setNewStore(newStore, oldStoreName) {
     if (!oldStoreName) {
         console.log("Old store name does not exist");
         await storage.setSetting('currentStore', newStore);
+        if (storage.isCloudMode()) {
+            try {
+                await storage.createSemester(newStore);
+            } catch (e) {
+                console.log("Could not seed new semester from department lists:", e);
+            }
+        }
         console.log("New store created: " + newStore);
         storage.getSetting('currentStore').then(function(savedStore, err) {
             console.log("value: " + savedStore);
@@ -116,18 +123,27 @@ async function setNewStore(newStore, oldStoreName) {
         //store from this saved key, so if it were still on the previous department the user
         //would see that department's data.
         await storage.setSetting('currentStore', newStore);
+        if (storage.isCloudMode()) {
+            //Cloud mode: seed the new term from the TARGET department's saved catalogs
+            //(<DEPT>/courses and <DEPT>/faculty), whatever the previous store/department was.
+            try {
+                await storage.createSemester(newStore);
+            } catch (e) {
+                console.log("Could not seed new semester from department lists:", e);
+            }
+        }
         currentStore = openSemesterStore(newStore);
         storage.activate(currentStore);
 
         let keys = await currentStore.keys();
         console.log("New store keys: " + keys);
 
-        //Only seed a brand-new semester in the SAME department by copying that division's
-        //faculty and course lists forward. When the department changes, the new store is left
-        //untouched so EHS data can never leak into (or be copied from) BUS and vice versa. Each
-        //list is copied independently only when that key is absent, so a store that already has
-        //one list keeps it ("if they are not already present").
-        if (oldDepartment === newDepartment) {
+        //Local mode only: seed a brand-new semester in the SAME department by copying that
+        //division's faculty and course lists forward. When the department changes, the new store
+        //is left untouched so EHS data can never leak into (or be copied from) BUS and vice versa.
+        //Each list is copied independently only when that key is absent, so a store that already
+        //has one list keeps it ("if they are not already present").
+        if (!storage.isCloudMode() && oldDepartment === newDepartment) {
             console.log("Same department: copying 'faculty' and 'courses' from old store if they don't exist in the new store");
             oldStoreInstance = openSemesterStore(oldStoreName);
 
@@ -167,7 +183,7 @@ async function setNewStore(newStore, oldStoreName) {
                 }
                 await currentStore.setItem('courses', coursesData);
             }
-        } else {
+        } else if (!storage.isCloudMode()) {
             console.log("Department changed: new semester starts empty — nothing is copied between departments.");
         }
         oldStore = newStore;

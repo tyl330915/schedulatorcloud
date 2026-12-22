@@ -86,7 +86,15 @@ Any webhook accepting a JSON POST with `text`/`content` works.
 
 ## 6. Importing existing data into D1
 
-Generate SQL from a `schedulator-collated` export (Backup page → Export All Data):
+Existing browser data lives in localforage/IndexedDB on the old app's origin. Export it first (Backup page → Export All Data). If the new cloud-mode app is already deployed, switch that site to local mode in the console, reload, then export:
+
+```js
+localStorage.setItem('schedulator-storage-mode', 'local'); location.reload();
+```
+
+(Remove the key afterwards to return to cloud mode.)
+
+Generate SQL from a `schedulator-collated` export:
 
 ```bash
 node scripts/importCollated.js "Schedulator all departments ...json" --out import.sql

@@ -1,14 +1,54 @@
 let currentStore;
 let currStore;
 let autoBackupTimer = null;
+let activePollingStore = null;
+let cloudNoticesInstalled = false;
 
 // Migration flag key
 const MIGRATION_FLAG = '_sectionNumberingMigrated';
+
+//Floating banner shown when another editor changed the open document (click to reload).
+function showCloudBanner(message) {
+    if (typeof document === 'undefined' || !document || !document.body) {
+        return;
+    }
+    let el = document.getElementById('cloudRefreshBanner');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'cloudRefreshBanner';
+        el.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:10000;' +
+            'background:#2980b9;color:#fff;padding:8px 14px;border-radius:6px;font:14px sans-serif;' +
+            'cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+        el.title = 'Click to reload';
+        el.addEventListener('click', function () { window.location.reload(); });
+        document.body.appendChild(el);
+    }
+    el.textContent = message + ' Click to reload.';
+}
+
+function installCloudNotices() {
+    if (cloudNoticesInstalled || typeof document === 'undefined') {
+        return;
+    }
+    cloudNoticesInstalled = true;
+    document.addEventListener('cloudConflict', function (ev) {
+        let d = ev && ev.detail ? ev.detail : {};
+        showCloudBanner('Someone else saved first — your last change was not saved.' + (d.updated_by ? ' Latest by ' + d.updated_by + '.' : ''));
+    });
+    document.addEventListener('cloudUpdated', function (ev) {
+        let d = ev && ev.detail ? ev.detail : {};
+        showCloudBanner('New changes' + (d.updated_by ? ' from ' + d.updated_by : '') + '.');
+    });
+}
 
 //Point the whole app at one semester/department: the in-memory globals, the navbar label
 //and the storeReady event all stay in lock-step with `name`.
 async function openCurrentStore(name) {
     currStore = name;
+    if (activePollingStore && typeof activePollingStore.stopPolling === 'function') {
+        activePollingStore.stopPolling();
+        activePollingStore = null;
+    }
     currentStore = openSemesterStore(name);
     storage.activate(currentStore);
 
@@ -23,6 +63,12 @@ async function openCurrentStore(name) {
     // === ONE-TIME MIGRATION ===
     await migrateSemesterDataIfNeeded(currentStore, name);
     // ===========================
+
+    //Cloud mode: poll for other editors' saves (~30s) and show a reload banner when seen.
+    if (typeof currentStore.startPolling === 'function') {
+        currentStore.startPolling(30000);
+        activePollingStore = currentStore;
+    }
 
     document.dispatchEvent(new CustomEvent("storeReady", { detail: { name: name } }));
 
@@ -200,4 +246,5 @@ async function switchCurrentStore(name) {
     return openCurrentStore(name);
 }
 
+installCloudNotices();
 setCurrentStore();

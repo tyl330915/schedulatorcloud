@@ -1,69 +1,59 @@
-# Storage Inventory (Cloudflare Migration — Phase 0)
+# Storage Inventory (Cloudflare Migration — Phases 0 & 3)
 
-All browser persistence now goes through `app/js/storage.js`. This is the inventory of
-what exists today and how each key maps onto the document naming scheme in
-`scheduling-cloudplan.md`.
+All browser persistence goes through `app/js/storage.js`. In cloud mode (any http/https
+deployment) each semester store is one D1 document plus two department catalog documents.
 
-## Storage layers and keys
+## Cloud documents (Phase 3)
 
-| Layer / location | Key | Contents | Synced to cloud? | Proposed D1 document |
-|---|---|---|---|---|
-| `localStorage` | `schedulator-theme` | `"light"` or `"dark"` | No (device preference) | — |
-| `localStorage` | `schedulator:knownStores` | JSON array of semester store names opened on this device (discovery aid for Export All Data) | No (device-local) | — |
-| localforage default DB `localforage` | `currentStore` | Active semester store name, e.g. `"COR Fall 2027"` | No (device UI state) | — |
-| Semester DB `"<DEPT> <Semester> <Year>"` (e.g. `COR Fall 2027`) | `courses` | Course list (array of course records) | Yes | `COR/courses` (one per department) |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `faculty` | Faculty list, including `currentCourses` assignments | Yes | `COR/faculty` (one per department)* |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `semesterData` | Section list, assignments, registrar limits | Yes | `COR/schedule/Spring 2027` |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `facultyPreferences` | Survey responses for the semester | Yes | `COR/schedule/Spring 2027`** |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `_sectionNumberingMigrated` | One-time migration flag | No (local internal) | — |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `_autobackupMeta` | Rolling auto-backup index (max 5 snapshots) | No (local backup) | — |
-| Semester DB `"<DEPT> <Semester> <Year>"` | `_autobackup:<ISO timestamp>` | Auto-backup snapshot of the four app keys | No (local backup) | — |
+| Document key | `kind` | JSON shape | Who writes |
+|---|---|---|---|
+| `<DEPT>/schedule/<Semester> <Year>` | `schedule` | `{ faculty, courses, semesterData, facultyPreferences }` — the whole semester snapshot, including per-term `sections`, `sectionNumbers`, `faculty.currentCourses` | The app (debounced PUT of the whole snapshot, version-checked) |
+| `<DEPT>/courses` | `courses` | Array of `{ div, num, title, loc, method, sem }` (catalog only — no `sections`/`sectionNumbers`) | Auto-mirrored by the adapter when catalog fields change |
+| `<DEPT>/faculty` | `faculty` | Array of `{ firstName, lastName, status, email }` (roster only — no `currentCourses`/`available`/`notes`) | Auto-mirrored by the adapter when roster fields change |
 
-\* Currently `courses` and `faculty` are copied forward per semester within the same
-department. The cloud model keeps one `COR/courses` and one `COR/faculty` document per
-department. Because `faculty.currentCourses` holds semester-specific section assignments,
-Phase 2/5 should confirm whether assignments move into the schedule document or whether
-faculty remains semester-scoped in the cloud.
+- **Store name → document:** `"COR Fall 2027"` → `COR/schedule/Fall 2027`.
+- **New semester:** `storage.createSemester(name)` seeds a missing schedule document from the
+  target department's catalogs, resetting `sections`/`sectionNumbers`, `currentCourses`,
+  `available: true`, `notes: ""`. Existing schedule documents are never overwritten; missing
+  catalog keys are filled in. Works for any department/semester the user can access.
+- **Catalog mirroring:** after a successful snapshot save, the adapter sanitizes the
+  `courses`/`faculty` arrays and PUTs the department catalog only when the sanitized values
+  differ from the cached catalog (assignment/section-count-only saves do not touch it).
+  Conflicts are retried once with a fresh version.
+- **Versioning:** each open store caches `{json, version, updated_by, updated_at}`. Saves send
+  the loaded version; a 409 reloads the server copy and dispatches `cloudConflict`, which
+  `currentStorage.js` turns into a "click to reload" banner. Polling every 30s dispatches
+  `cloudUpdated` when another editor's version appears.
+- **Local-only keys:** anything starting with `_` (`_sectionNumberingMigrated`,
+  `_autobackupMeta`, `_autobackup:<iso>`) stays in the browser's localforage instance.
+- **Mode switch:** cloud whenever `fetch` + an http(s) page exist, unless
+  `localStorage['schedulator-storage-mode'] = 'local'` (or `storage.setStorageMode('local')`).
+  `file://` and the test sandboxes stay on the localforage implementation.
 
-\** The migration plan names only `COR/schedule/<semester>`, `COR/courses`, and
-`COR/faculty`; `facultyPreferences` is per-semester data and is grouped into the schedule
-document here unless a separate document is preferred later.
+## Local / device-only data
 
-## Store naming
+| Layer / location | Key | Contents | Synced to cloud? |
+|---|---|---|---|
+| `localStorage` | `schedulator-theme` | `"light"` or `"dark"` | No (device preference) |
+| `localStorage` | `schedulator:knownStores` | JSON array of store names opened on this device | No |
+| `localStorage` | `schedulator-storage-mode` | Optional `"local"` override | No |
+| localforage default DB `localforage` | `currentStore` | Active semester store name | No (device UI state) |
+| Semester localforage DB | `_sectionNumberingMigrated` | One-time migration flag | No (local internal) |
+| Semester localforage DB | `_autobackupMeta`, `_autobackup:<iso>` | Rolling auto-backup index/snapshots (max 5) | No (local backup) |
 
-- Local store name = `"<DEPT> <Semester> <Year>"`, e.g. `"COR Fall 2027"`.
-- Cloud schedule document = `"<DEPT>/schedule/<Semester> <Year>"`, e.g. `"COR/schedule/Spring 2027"`.
-- Cloud master lists = `"<DEPT>/courses"` and `"<DEPT>/faculty"`.
-
-## Exports
+## Importing existing local data
 
 `storage.exportAll()` (Backup page **Export All Data**) produces a `schedulator-collated`
-JSON file:
+JSON file from the stores known to the browser (in cloud mode it reads them through the API).
+`scripts/importCollated.js` turns that file into SQL upserts for the `documents` table
+(one schedule snapshot per store + catalogs from each department's latest term), applied
+with `npx wrangler d1 execute schedulator-db --remote --file=import.sql`.
 
-```json
-{
-  "_type": "schedulator-collated",
-  "_timestamp": "2026-12-20T...",
-  "stores": {
-    "COR Fall 2027": { "faculty": [], "courses": [], "semesterData": {}, "facultyPreferences": [] }
-  },
-  "_settings": { "currentStore": "COR Fall 2027", "theme": "dark" }
-}
-```
+## Cloudflare tables
 
-- Only the four application keys are included; internal keys (`_autobackup*`,
-  `_sectionNumberingMigrated`) are omitted.
-- The same file is accepted by **Restore From Backup** in one step
-  (`collatedImportPlan()` / `restoreCollatedBackup()` in `schema.js`).
-
-## Cloudflare mapping (Phase 1–3 target)
-
-| Cloudflare table | Purpose |
+| Table | Purpose |
 |---|---|
 | `documents (key, department, kind, json, version, updated_by, updated_at)` | One row per document key above |
 | `users (email, is_admin)` | Access allow-list mirror and admin flag |
 | `user_departments (email, department, role)` | Per-department viewer/editor roles |
 | `audit_log (at, user_email, action, document_key, detail)` | Save history |
-
-`storage.js` is the single file that will be changed in Phase 3 to call
-`GET/PUT /api/doc?key=...` instead of localforage.
