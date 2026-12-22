@@ -1,98 +1,117 @@
-# Cloudflare Setup Runbook (Phases 1–2)
+# Cloudflare Setup Runbook
 
-The repository now contains the local scaffold: Wrangler config, D1 migration, Pages Functions API, and the backup Worker. These are the account-level steps that require your Cloudflare login.
+The live project is a Cloudflare Pages project named `schedulatorcloud` (Direct Upload, not Git-connected) with a D1 database, an R2 backup bucket, Cloudflare Access in front of both production and preview URLs, and a nightly backup Worker. This runbook records the account-level setup and the daily workflow.
 
-## 1. Log in
+## Current values
+
+| Item | Value |
+|---|---|
+| Pages project | `schedulatorcloud` → https://schedulatorcloud.pages.dev |
+| GitHub repo | `tyl330915/schedulatorcloud` (branch `master`) |
+| D1 database | `schedulator-db` (`c480c384-fe12-423a-884b-2edd3a328cd0`), binding `DB` |
+| R2 bucket | `schedulator-backups` (lifecycle: delete after ~90 days) |
+| Backup Worker | `schedulator-backup`, cron `0 7 * * *` (07:00 UTC) |
+| Access team domain | `<team>.cloudflareaccess.com` → `ACCESS_TEAM_DOMAIN` |
+| Access AUD tags | production app + preview app, comma-separated → `ACCESS_AUD` |
+
+`ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set in the Pages project for **both Production and Preview**. The backend accepts a comma-separated `ACCESS_AUD` list (`functions/_lib/access.js`).
+
+## 1. Log in and create resources
 
 ```bash
 npx wrangler login
-```
-
-## 2. Create the D1 database and apply the schema
-
-```bash
 npx wrangler d1 create schedulator-db
-```
-
-Copy the printed `database_id` into **both** `wrangler.toml` and `workers/backup/wrangler.toml` (replace `REPLACE_WITH_D1_DATABASE_ID`).
-
-```bash
-npm run cf:migrate:remote
-```
-
-Local development already works with the placeholder id: `npm run cf:migrate:local`.
-
-## 3. Create the R2 backup bucket
-
-```bash
+npx wrangler d1 migrations apply schedulator-db --remote
 npx wrangler r2 bucket create schedulator-backups
 ```
 
-In the Cloudflare dashboard, add a lifecycle rule to `schedulator-backups` that deletes objects older than ~90 days.
+Copy the D1 `database_id` into `wrangler.toml` and `workers/backup/wrangler.toml`.
+R2 must be enabled on the account first (dashboard → Storage & Databases → R2 → Enable; free tier requires a payment method on file).
 
-## 4. Seed users and roles
+## 2. Seed users and roles
+
+Example statements are in `seed.sql` (not committed — contains personal emails). Apply with:
 
 ```bash
-npx wrangler d1 execute schedulator-db --remote --command \
-  "INSERT INTO users (email, is_admin) VALUES ('owner@example.com', 1)"
-
-npx wrangler d1 execute schedulator-db --remote --command \
-  "INSERT INTO users (email, is_admin) VALUES ('editor@example.com', 0)"
-npx wrangler d1 execute schedulator-db --remote --command \
-  "INSERT INTO user_departments (email, department, role) VALUES ('editor@example.com', 'COR', 'editor')"
+npx wrangler d1 execute schedulator-db --remote --file=./seed.sql
 ```
 
-Roles are `viewer` (read) or `editor` (read + write). A person in Access but not in `users` gets no access.
+- `users.is_admin = 1` grants admin (all departments + admin endpoints).
+- `user_departments.role` is `viewer` (read) or `editor` (read + write); one row per department.
+- A person who passes Access but is not in `users` gets `403` (never a default role).
+- Adding/removing a person is two steps: Access allow-list + these tables.
 
-## 5. Deploy the Pages project
+## 3. Pages project
 
-Connect the GitHub repo `tyl330915/schedulatorcloud` (branch `master`) to a Cloudflare Pages project named `schedulatorcloud` in the dashboard:
+This project was created with CLI Direct Upload (`wrangler pages project create schedulatorcloud --production-branch master`), so Git pushes do **not** auto-deploy.
 
-- Build command: *(none)*
-- Build output directory: `/`
-- The D1 binding comes from `wrangler.toml` (`binding = "DB"`).
+Deploy manually from the repo root:
 
-Alternatively deploy from the CLI: `npm run cf:deploy`.
+```bash
+npm run cf:deploy
+```
 
-Set these Pages environment variables (for both Production and Preview):
+This uploads the static site + the `functions/` Pages Functions bundle and applies the `DB` binding from `wrangler.toml`. Environment-variable changes in the dashboard also require a new deployment to take effect.
 
-- `ACCESS_TEAM_DOMAIN` — e.g. `your-team.cloudflareaccess.com`
-- `ACCESS_AUD` — the Application Audience (AUD) tag from the Access application below
+Pages → Settings → Runtime:
 
-Before Access is enabled, every API request is rejected with `401` by design (fail closed).
+- **Fall open/closed: Fail closed** (prevents a Functions failure from bypassing checks).
 
-## 6. Cloudflare Access (Phase 4)
+## 4. Cloudflare Access
 
-In Zero Trust → Access → Applications:
+Zero Trust team name sets `ACCESS_TEAM_DOMAIN` (e.g. `frosty-silence-78d0.cloudflareaccess.com`).
 
-1. Add Google as an identity provider, plus One-time PIN for users without Google.
-2. Create a self-hosted application covering both the main `schedulatorcloud.pages.dev` address and the wildcard preview URLs (`*.schedulatorcloud.pages.dev`).
-3. Put the application's AUD tag into `ACCESS_AUD` above.
-4. Add each user's email to both the Access allow-list and the `users` / `user_departments` tables.
+1. Configure an identity provider (Google and/or One-time PIN) under Zero Trust → Access → Identity providers.
+2. Protect preview URLs: Pages project → Settings → General → **Preview access → Restrict previews** (older UI calls this "Enable access policy"). This creates the preview Access application for `*.<hash>.schedulatorcloud.pages.dev`.
+3. Protect production: Zero Trust → Access → Applications → open the created app → **Configure** → Public hostname → remove the `*` from Subdomain → Save (rename the app if prompted). Re-run "Restrict previews" if you also want the preview wildcard app recreated — you end with two apps: one for `schedulatorcloud.pages.dev`, one for `*.schedulatorcloud.pages.dev`.
+4. Edit each app's policy to allow the seeded users' emails (or an email domain / IdP group).
+5. Copy each app's **Application Audience (AUD) Tag**: in the current editor this is under **Additional settings** (or the **Details** tab, depending on UI version). Put both tags, comma-separated, into `ACCESS_AUD` for Production and Preview, plus `ACCESS_TEAM_DOMAIN`.
+6. Redeploy (`npm run cf:deploy`) and verify:
+   - Logged out: `https://schedulatorcloud.pages.dev/api/doc?key=COR/courses` redirects to the Access login (302).
+   - Logged in (DevTools console on the site tab): `fetch('/api/doc?key=COR/courses').then(r => r.text())` returns JSON (`404 not_found` when the document doesn't exist yet), not `401`.
 
-## 7. Deploy the backup Worker
+## 5. Backup Worker
 
 ```bash
 npm run cf:backup:deploy
 ```
 
-It runs daily at 07:00 UTC and writes `backup-YYYY-MM-DD.json` to `schedulator-backups`. To get failure alerts:
+It writes `backup-YYYY-MM-DD.json` to `schedulator-backups` daily at 07:00 UTC. Failure alerts:
 
 ```bash
 npx wrangler secret put ALERT_WEBHOOK_URL -c workers/backup/wrangler.toml
 ```
 
-(Any Slack/Discord/webhook URL that accepts a JSON POST with `text`/`content`.)
+Any webhook accepting a JSON POST with `text`/`content` works.
 
-## 8. Local development
+## 6. Importing existing data into D1
 
-Copy `.dev.vars.example` to `.dev.vars` and fill in the Access values, then:
+Generate SQL from a `schedulator-collated` export (Backup page → Export All Data):
+
+```bash
+node scripts/importCollated.js "Schedulator all departments ...json" --out import.sql
+npx wrangler d1 execute schedulator-db --remote --file=import.sql
+```
+
+This writes one `<DEPT>/schedule/<Term>` document per exported semester store and rebuilds each department's `<DEPT>/courses` / `<DEPT>/faculty` catalogs from its latest term. Re-running bumps document versions.
+
+## 7. Local development
+
+Copy `.dev.vars.example` to `.dev.vars` and fill in `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD`, then:
 
 ```bash
 npm run cf:dev
 ```
 
-The API validates real Cloudflare Access JWTs, so local `curl` calls without a valid `Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie return `401` (expected).
+The API validates real Cloudflare Access JWTs, so plain `curl` calls without a valid `Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie return `401` (expected).
+
+The browser app uses the cloud API whenever it is served over http(s). To force the old localforage/local mode (for offline testing or while developing without an Access token), set in the browser console:
+
+```js
+localStorage.setItem('schedulator-storage-mode', 'local')
+```
+
+Remove the key to return to cloud mode.
 
 ## API summary
 
